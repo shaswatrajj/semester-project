@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import csv
 import json
 import random
 import sys
@@ -19,6 +20,7 @@ if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
 from localphysformer.data.splits import validate_window_split_consistency
+from localphysformer.data.metadata_balance import matched_metadata_ids
 from localphysformer.data.window_dataset import RPPGWindowDataset, load_split_ids
 from localphysformer.models.training import (
     current_commit_hash,
@@ -91,6 +93,11 @@ def main() -> None:
     parser.add_argument("--data-dir", type=Path, default=ROOT / "data")
     parser.add_argument("--runs-dir", type=Path, default=ROOT / "runs")
     parser.add_argument(
+        "--metadata-balanced-eval",
+        action="store_true",
+        help="Also report validation metrics on train-defined FPS/height matched strata.",
+    )
+    parser.add_argument(
         "--final-eval",
         action="store_true",
         help="Explicitly opt in to loading the test split after training completes.",
@@ -114,6 +121,40 @@ def main() -> None:
     val_dataset = _build_dataset("val", config=config, data_dir=args.data_dir)
     official_train_ids = load_split_ids(args.data_dir / "splits.json", "train")
     official_val_ids = load_split_ids(args.data_dir / "splits.json", "val")
+    metadata_balanced_ids: set[str] | None = None
+    metadata_balance_details = None
+    if args.metadata_balanced_eval:
+        selected_ids = set(official_train_ids) | set(official_val_ids)
+        train_id_set = set(official_train_ids)
+        val_id_set = set(official_val_ids)
+        with (args.data_dir / "manifest.csv").open(
+            "r", encoding="utf-8-sig", newline=""
+        ) as stream:
+            selected_rows = [
+                row
+                for row in csv.DictReader(stream)
+                if row["video_id"] in selected_ids
+            ]
+        train_rows = [
+            row for row in selected_rows if row["video_id"] in train_id_set
+        ]
+        val_rows = [
+            row for row in selected_rows if row["video_id"] in val_id_set
+        ]
+        metadata_balance_details = matched_metadata_ids(
+            train_rows,
+            val_rows,
+            evaluation_split="val",
+            fps_bucket_size=float(
+                config["baseline"]["match_fps_bucket_hz"]
+            ),
+            height_bucket_size=int(
+                config["baseline"]["match_height_bucket_px"]
+            ),
+        )
+        metadata_balanced_ids = set(metadata_balance_details["video_ids"])
+        if not metadata_balanced_ids:
+            raise ValueError("No validation videos fall in train-defined matched strata")
     split_ids = {"train": official_train_ids, "val": official_val_ids}
     validate_window_split_consistency(
         train_dataset.window_assignments + val_dataset.window_assignments,
@@ -183,6 +224,7 @@ def main() -> None:
         val_loader,
         device=device,
         methods_by_video=val_dataset.methods_by_video,
+        metadata_balanced_video_ids=metadata_balanced_ids,
     )
     report: dict[str, Any] = {
         **run_metadata,
@@ -191,6 +233,32 @@ def main() -> None:
         "class_counts_train": results["class_counts_train"],
         "training_history": results["history"],
         "best_validation": best_val,
+        "metadata_balanced_validation": (
+            {
+                "video_ids": sorted(metadata_balanced_ids),
+                "strata": metadata_balance_details["matched_strata"],
+                "metrics": best_val["metadata_balanced_video"],
+                "warning": (
+                    "Descriptive only: fewer than 60 matched validation videos "
+                    "or fewer than 10 examples in a class."
+                    if metadata_balanced_ids is not None
+                    and (
+                        len(metadata_balanced_ids) < 60
+                        or min(
+                            sum(
+                                val_dataset.labels_by_video[video_id] == label
+                                for video_id in metadata_balanced_ids
+                            )
+                            for label in (0, 1)
+                        )
+                        < 10
+                    )
+                    else None
+                ),
+            }
+            if metadata_balanced_ids is not None
+            else None
+        ),
         "checkpoint_paths": {
             "best": results["best_checkpoint"],
             "last": results["last_checkpoint"],

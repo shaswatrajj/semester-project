@@ -8,7 +8,6 @@ from typing import Any
 import numpy as np
 from sklearn.metrics import (
     accuracy_score,
-    balanced_accuracy_score,
     f1_score,
     roc_auc_score,
 )
@@ -39,19 +38,27 @@ def aggregate_video_probabilities(
     return output_ids, output_labels, output_probabilities
 
 
-def binary_metrics(labels: list[int], probabilities: list[float]) -> dict[str, float]:
+def binary_metrics(
+    labels: list[int],
+    probabilities: list[float],
+) -> dict[str, float | None]:
     if not labels or len(labels) != len(probabilities):
         raise ValueError("Metrics require equally sized, non-empty labels and scores")
+    label_array = np.asarray(labels)
     predictions = (np.asarray(probabilities) >= 0.5).astype(np.int64)
-    values: dict[str, float] = {
+    class_recalls = [
+        float(np.mean(predictions[label_array == label] == label))
+        for label in np.unique(label_array)
+    ]
+    values: dict[str, float | None] = {
         "f1": float(f1_score(labels, predictions, zero_division=0)),
         "accuracy": float(accuracy_score(labels, predictions)),
-        "balanced_accuracy": float(balanced_accuracy_score(labels, predictions)),
+        "balanced_accuracy": float(np.mean(class_recalls)),
     }
     values["auc"] = (
         float(roc_auc_score(labels, probabilities))
         if len(set(labels)) == 2
-        else float("nan")
+        else None
     )
     return values
 
@@ -61,6 +68,8 @@ def evaluate_predictions(
     window_labels: list[int],
     window_probabilities: list[float],
     methods_by_video: dict[str, str],
+    *,
+    metadata_balanced_video_ids: set[str] | None = None,
 ) -> dict[str, Any]:
     video_ids, video_labels, video_probabilities = aggregate_video_probabilities(
         window_video_ids,
@@ -92,7 +101,7 @@ def evaluate_predictions(
             ),
             "label": "descriptive, small n",
         }
-    return {
+    result = {
         "window": binary_metrics(window_labels, window_probabilities),
         "video": binary_metrics(video_labels, video_probabilities),
         "per_method_video": method_report,
@@ -100,3 +109,28 @@ def evaluate_predictions(
         "video_labels": video_labels,
         "video_probabilities": video_probabilities,
     }
+    if metadata_balanced_video_ids is not None:
+        unknown_balanced_ids = metadata_balanced_video_ids - set(video_ids)
+        if unknown_balanced_ids:
+            raise ValueError(
+                "Metadata-balanced IDs are missing video predictions: "
+                f"{sorted(unknown_balanced_ids)[:3]}"
+            )
+        selected = [
+            index
+            for index, video_id in enumerate(video_ids)
+            if video_id in metadata_balanced_video_ids
+        ]
+        balanced_ids = [video_ids[index] for index in selected]
+        balanced_labels = [video_labels[index] for index in selected]
+        balanced_probabilities = [video_probabilities[index] for index in selected]
+        result["metadata_balanced_video"] = {
+            "count": len(balanced_ids),
+            "metrics": (
+                binary_metrics(balanced_labels, balanced_probabilities)
+                if balanced_labels
+                else None
+            ),
+            "video_ids": balanced_ids,
+        }
+    return result

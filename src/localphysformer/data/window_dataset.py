@@ -14,6 +14,110 @@ from scipy.signal import resample_poly
 from torch.utils.data import Dataset
 
 
+def _skip_json_value(text: str, index: int) -> int:
+    while index < len(text) and text[index].isspace():
+        index += 1
+    if index >= len(text):
+        raise ValueError("Unexpected end of JSON document")
+    if text[index] in "[{":
+        opening = text[index]
+        closing = "]" if opening == "[" else "}"
+        depth = 0
+        in_string = False
+        escaped = False
+        for position in range(index, len(text)):
+            char = text[position]
+            if in_string:
+                if escaped:
+                    escaped = False
+                elif char == "\\":
+                    escaped = True
+                elif char == '"':
+                    in_string = False
+                continue
+            if char == '"':
+                in_string = True
+            elif char == opening:
+                depth += 1
+            elif char == closing:
+                depth -= 1
+                if depth == 0:
+                    return position + 1
+        raise ValueError("Unterminated JSON value")
+    if text[index] == '"':
+        _, end = json.JSONDecoder().raw_decode(text, index)
+        return end
+    end = index
+    while end < len(text) and text[end] not in ",}] \t\r\n":
+        end += 1
+    if end == index:
+        raise ValueError("Invalid JSON value")
+    return end
+
+
+def _read_one_split(path: Path, split_name: str) -> Any:
+    text = path.read_text(encoding="utf-8")
+    decoder = json.JSONDecoder()
+    index = 0
+    while index < len(text) and text[index].isspace():
+        index += 1
+    if index >= len(text) or text[index] != "{":
+        raise ValueError("Split document must be a JSON object")
+    index += 1
+    while True:
+        while index < len(text) and text[index].isspace():
+            index += 1
+        if index < len(text) and text[index] == "}":
+            break
+        key, index = decoder.raw_decode(text, index)
+        while index < len(text) and text[index].isspace():
+            index += 1
+        if index >= len(text) or text[index] != ":":
+            raise ValueError("Malformed split document")
+        index += 1
+        while index < len(text) and text[index].isspace():
+            index += 1
+        if key != "splits":
+            index = _skip_json_value(text, index)
+        else:
+            if text[index] != "{":
+                raise ValueError("Split IDs must be stored in a JSON object")
+            index += 1
+            while True:
+                while index < len(text) and text[index].isspace():
+                    index += 1
+                if index < len(text) and text[index] == "}":
+                    break
+                name, index = decoder.raw_decode(text, index)
+                while index < len(text) and text[index].isspace():
+                    index += 1
+                if index >= len(text) or text[index] != ":":
+                    raise ValueError("Malformed splits object")
+                index += 1
+                while index < len(text) and text[index].isspace():
+                    index += 1
+                if name == split_name:
+                    return decoder.raw_decode(text, index)[0]
+                index = _skip_json_value(text, index)
+                while index < len(text) and text[index].isspace():
+                    index += 1
+                if index < len(text) and text[index] == ",":
+                    index += 1
+                    continue
+                if index < len(text) and text[index] == "}":
+                    break
+                raise ValueError("Malformed splits object")
+        while index < len(text) and text[index].isspace():
+            index += 1
+        if index < len(text) and text[index] == ",":
+            index += 1
+            continue
+        if index < len(text) and text[index] == "}":
+            break
+        raise ValueError("Malformed split document")
+    raise ValueError(f"Split {split_name!r} is missing from the document")
+
+
 def load_split_ids(
     splits_path: str | Path,
     split_name: str,
@@ -25,8 +129,7 @@ def load_split_ids(
         raise ValueError(f"Unknown split: {split_name}")
     if split_name == "test" and not final_eval:
         raise PermissionError("The test split requires explicit final_eval=True")
-    document = json.loads(Path(splits_path).read_text(encoding="utf-8"))
-    ids = document.get("splits", {}).get(split_name)
+    ids = _read_one_split(Path(splits_path), split_name)
     if not isinstance(ids, list) or not ids or not all(isinstance(item, str) for item in ids):
         raise ValueError(f"Split {split_name!r} must contain non-empty video IDs")
     if len(ids) != len(set(ids)):

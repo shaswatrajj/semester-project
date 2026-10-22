@@ -35,6 +35,8 @@
     "random_forest_max_depth": 5,
     "random_forest_min_samples_leaf": 3,
     "heart_rate_band_hz": [0.7, 3.0],
-    "welch_window_seconds": 10.0
+    "welch_window_seconds": 10.0,
+    "match_fps_bucket_hz": 1.0,
+    "match_height_bucket_px": 64
   }
 }

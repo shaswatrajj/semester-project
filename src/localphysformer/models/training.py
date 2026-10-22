@@ -66,6 +66,7 @@ def evaluate_model(
     *,
     device: torch.device,
     methods_by_video: dict[str, str],
+    metadata_balanced_video_ids: set[str] | None = None,
 ) -> dict[str, Any]:
     model.eval()
     video_ids: list[str] = []
@@ -83,6 +84,7 @@ def evaluate_model(
         labels,
         probabilities,
         methods_by_video,
+        metadata_balanced_video_ids=metadata_balanced_video_ids,
     )
 
 
@@ -160,7 +162,7 @@ def train_model(
             methods_by_video=val_methods_by_video,
         )
         val_auc = validation["video"]["auc"]
-        if not np.isfinite(val_auc):
+        if val_auc is None or not np.isfinite(val_auc):
             raise ValueError("Validation video-level AUC is not finite")
         improved = val_auc > best_auc
         if improved:

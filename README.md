@@ -121,3 +121,13 @@ selects checkpoints using validation video-level AUC. Test-video signal data
 is protected by a loader guard and is not loaded unless `--final-eval` is
 explicitly provided. Do not use that flag during Phase 5. See [Colab instructions](docs/colab_run.md)
 for the Phase 6 training environment setup.
+
+To additionally report validation metrics on strata containing both classes
+in train, pass `--metadata-balanced-eval`. Full-validation metrics and early
+stopping remain unchanged; the matched metric is diagnostic and should not be
+interpreted when its sample or class counts are small. Audit metadata
+confounds with:
+
+```powershell
+python scripts\audit_metadata_confound.py --seed 42 --run-id phase5b-metadata-audit
+```
