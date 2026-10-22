@@ -37,21 +37,35 @@
 - `AkoolAI_FS` has two test examples and `Kaggle_FS` has two validation
   examples; per-method split counts are recorded in `data/splits.json`.
 
-## Proposed model input (not implemented)
+## Phase 5 model input contract
 
-| Choice | Proposal | Status |
+| Choice | Implemented setting | Status |
 |---|---|---|
-| Target sampling rate | 30 Hz, matching the observed modal and median FPS | Decision needed: choose and validate a resampling/filtering method before use |
-| Signal type | Start with POS `rppg_*` only; retain `rgb_*` for inspection or a separately approved comparison | Decision needed: confirm whether RGB traces should also become model channels |
-| Region order | Forehead, left cheek, right cheek | Supported by the extractor's `ROI_NAMES` order |
-| Tensor shape | `(time, 3 regions)` for a single rPPG stream | Proposed; model input contract not implemented |
-| Window length | 10 seconds as a starting candidate, given the observed clip-duration distribution | Decision needed: validate against the task and data; not hard-coded |
-| Window stride | 5 seconds as a starting candidate for overlapping training windows | Decision needed: confirm; all windows from a video must inherit its split |
-| Clips shorter than one window | Do not silently pad or discard; report them and choose an explicit policy | Decision needed: pad with a mask or skip |
+| Target sampling rate | 30 Hz, SciPy polyphase resampling | Implemented and config-driven |
+| Signal type | POS `rppg_*` only | Implemented and config-driven |
+| Region order | Forehead, left cheek, right cheek | Implemented and config-driven |
+| Tensor shape | `(time, 3 regions)` | Implemented |
+| Window length | 10 seconds / 300 samples | Implemented and config-driven |
+| Window stride and trailing partial windows | 5 seconds / 150 samples; discard only the trailing partial window | Implemented and config-driven |
+| Clips shorter than one window | Reflect-pad one window | Implemented and config-driven |
 
-No resampling, windowing, padding, or model tensor creation is performed by this
-phase. The values above are proposals only, not claims of physiological
-validity.
+The configured values are starter choices, not claims of physiological
+validity. See the decision table below for options and rationale.
+
+## Phase 5 input decisions
+
+| Decision | Options and trade-offs | Implemented choice |
+|---|---|---|
+| Target sampling rate and resampling | Preserve each FPS (no resampling; mixed temporal scales); interpolate to 30 Hz (simple, no anti-alias filter); polyphase resample to 30 Hz (anti-alias filtering, modest edge effects) | 30 Hz with SciPy polyphase resampling. The archive FPS is used as the source rate; the target and method are config values. |
+| Signal channels | POS rPPG only (compact and physiological focus); RGB traces only (retain color dynamics but larger nuisance variation); both (more information but more parameters and shortcut opportunity) | POS rPPG only, following the original proposal and keeping the first model small. |
+| Region order | Fixed extractor order; alphabetic order; configurable arbitrary order (requires checkpoints to preserve channel semantics) | `forehead`, `left_cheek`, `right_cheek`, matching `ROI_NAMES`; explicitly set in config. |
+| Window length | Short windows (more samples, fewer cardiac cycles); 10 seconds (about 7–30 cycles in the target band and close to median clip duration); longer windows (more cycles, fewer windows and clips usable) | 10 seconds / 300 samples. Config-driven. |
+| Window stride | Non-overlapping 10 seconds (less redundancy); 5 seconds (more training examples but correlated); smaller stride (still more correlation and compute) | 5 seconds / 150 samples. Config-driven. Only complete windows are emitted for clips at least 10 seconds long. |
+| Short clips | Drop clips (selection bias); zero/edge/reflect padding (preserve clips but add synthetic samples); variable-length masked attention (more implementation complexity) | Keep the clip and reflect-pad one window when it is shorter than 10 seconds. The policy is explicit in config. Current train/validation clips shorter than 10 seconds are therefore retained. |
+| Train normalization weighting | Pool finite frames (long clips contribute more); average per-video statistics (equal video influence but a different fitted parameterization) | Reuse Phase 4 train-only pooled per-frame mean/std exactly, as required; no statistics are refit in Phase 5. |
+
+These choices are starter baselines, not validated physiological or scientific
+claims. RGB is not used by the Transformer or the classical rPPG baseline.
 
 ## Leakage-safe normalization
 
@@ -60,8 +74,8 @@ finite POS samples from the supplied training video IDs only. It writes the
 training IDs and fitted values to `data/preprocessing.json`. Validation and test
 data must use those saved values unchanged; do not refit on either split. The
 statistics currently pool finite training frames, so longer clips contribute
-more samples. Whether to instead weight videos equally is a decision needed
-before training.
+more samples. Phase 5 preserves this existing Phase 4 choice; equal-video
+weighting is not implemented.
 
 ## Quality flags
 

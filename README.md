@@ -99,3 +99,25 @@ only the current training IDs in `data/preprocessing.json`. This phase does
 not resample or window signals and does not implement or train a classifier.
 See [the signal specification](docs/signal_spec.md) for measured dataset
 characteristics and unresolved model-input decisions.
+
+## Phase 5: baselines and Transformer
+
+Install the expanded dependencies, then run the metadata shortcut and
+classical POS baselines. Both use train for fitting and validation for
+reporting; neither reads test:
+
+```powershell
+python -m pip install -r requirements.txt
+python scripts\run_baselines.py --seed 42 --run-id phase5-baselines
+python scripts\train.py --config configs\phase5.json --seed 42 --run-id phase5-transformer --device auto
+python scripts\smoke_test.py --seed 42
+python -m unittest discover -s tests -v
+```
+
+Training checkpoints, configuration, commit hash, and metrics are written to
+`runs/<run-id>/` (ignored by git). Training uses the Phase 4 train-fitted
+normalizer, creates windows only after assigning each video to its split, and
+selects checkpoints using validation video-level AUC. Test-video signal data
+is protected by a loader guard and is not loaded unless `--final-eval` is
+explicitly provided. Do not use that flag during Phase 5. See [Colab instructions](docs/colab_run.md)
+for the Phase 6 training environment setup.
