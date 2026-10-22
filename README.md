@@ -31,3 +31,71 @@ that identity leakage cannot be excluded. Splits use seed 42 and proportions
 70% train, 15% validation, and 15% test.
 
 These commands do not extract rPPG or train a classifier.
+
+## Phase 2: ten-video extraction pilot
+
+After generating `data/manifest.csv`, run the fixed-size sequential pilot:
+
+```powershell
+python scripts\extract_signals.py
+```
+
+The script selects ten manifest videos reproducibly with seed 42, balancing
+real and fake examples and spreading fake examples across method folders where
+possible. It saves one numerical `.npz` artifact per selected video under
+`data/signals/`, keyed by stable `video_id`, and checkpoints outcomes to
+`data/pilot_report.csv`. Existing artifacts are reused only when their schema,
+video ID, source hash, frame count, region arrays, and basic numeric validity
+checks pass. Use `--force` to explicitly rerun the pilot. Failures are recorded
+in the report and cause a non-zero process exit. The pilot does not generate
+plots and does not process the full dataset.
+
+The signal archive contains `rgb_<region>` arrays shaped `(frames, 3)`,
+`rppg_<region>` arrays shaped `(frames,)`, `fps`, `regions`, and provenance
+metadata. The PNG visualizations used for manual inspection are distinct from
+these numeric training inputs.
+
+## Phase 3: full dataset extraction
+
+After the ten-video pilot passes validation, process the manifest sequentially:
+
+```powershell
+python scripts\extract_signals.py --all
+```
+
+This creates or resumes one `.npz` per manifest video in `data/signals/` and
+checkpoints `data/extraction_report.csv` after each video. Valid artifacts with
+matching source hashes are reused. Failed attempts stay in the report with
+their error message, and the command exits non-zero if any video failed. Rerun
+the same command to retry failures; use `--force` only when all existing
+artifacts should be regenerated. The report includes each video ID, relative
+path, binary label, method class, signal path, status, and source hash, so
+outputs can be joined back to the manifest without using labels as model
+inputs.
+
+This phase remains single-worker and sequential; the face-landmarker extractor
+has not been made concurrent. Batch extraction produces numerical arrays, not
+visualization plots.
+
+## Phase 4: inferred-group splits and signal audit
+
+After full extraction, enrich the manifest with inferred filename-group
+candidates, exclude failed extractions from the active splits, and audit the
+successful signal archives:
+
+```powershell
+python scripts\prepare_phase4.py
+python scripts\audit_signals.py
+python -m unittest discover -s tests -v
+```
+
+`prepare_phase4.py` backs up the prior video-level split once, reports
+cross-split inferred-group overlap, and writes grouped splits to
+`data/splits.json`. Filename-derived groups are explicitly heuristic and do
+not prove cross-label identity matches. `audit_signals.py` writes per-archive
+array shapes and quality measures to `data/signal_quality.csv`, prints
+deterministic sample statistics, and fits per-region POS normalization using
+only the current training IDs in `data/preprocessing.json`. This phase does
+not resample or window signals and does not implement or train a classifier.
+See [the signal specification](docs/signal_spec.md) for measured dataset
+characteristics and unresolved model-input decisions.

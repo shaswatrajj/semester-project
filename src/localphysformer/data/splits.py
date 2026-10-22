@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import random
+import re
 from collections import Counter, defaultdict
 from typing import Any
 
@@ -71,16 +72,26 @@ def _group_level_split(
     group_items.sort(key=lambda item: -len(item[1]))
 
     def cost(split: str, group_rows: list[dict[str, Any]]) -> float:
-        candidate = current[split].copy()
-        candidate.update(Counter(str(row["method"]) for row in group_rows))
+        before = current[split]
+        candidate = before.copy()
+        group_counts = Counter(str(row["method"]) for row in group_rows)
+        candidate.update(group_counts)
         class_cost = sum(
-            ((candidate[label] - targets[split][label]) / max(targets[split][label], 1.0))
-            ** 2
+            (
+                ((candidate[label] - targets[split][label]) / max(targets[split][label], 1.0))
+                ** 2
+                - ((before[label] - targets[split][label]) / max(targets[split][label], 1.0))
+                ** 2
+            )
             for label in totals
         )
         size_target = len(rows) * ratios[split]
-        size_after = sum(current[split].values()) + len(group_rows)
-        size_cost = ((size_after - size_target) / max(size_target, 1.0)) ** 2
+        size_before = sum(before.values())
+        size_after = size_before + len(group_rows)
+        size_cost = (
+            ((size_after - size_target) / max(size_target, 1.0)) ** 2
+            - ((size_before - size_target) / max(size_target, 1.0)) ** 2
+        )
         return class_cost + size_cost
 
     for group, group_rows in group_items:
@@ -130,3 +141,104 @@ def split_method_counts(
         split: dict(sorted(Counter(method_by_id[video_id] for video_id in ids).items()))
         for split, ids in splits.items()
     }
+
+
+def _inferred_group_tokens(value: str) -> list[str]:
+    return [token.strip() for token in value.split(";") if token.strip()]
+
+
+def create_inferred_group_splits(
+    rows: list[dict[str, Any]],
+    seed: int = 42,
+    ratios: dict[str, float] | None = None,
+) -> dict[str, list[str]]:
+    """Group videos sharing filename-derived candidate IDs, then stratify by method.
+
+    Rows without candidate groups remain individual video groups. Group values
+    are explicitly inferred identifiers, not verified subject identities.
+    """
+    eligible = [
+        row
+        for row in rows
+        if str(row.get("extraction_ok", "true")).strip().casefold()
+        in {"true", "1", "yes"}
+    ]
+    if not eligible:
+        raise ValueError("No extraction-successful rows are available for splitting")
+    video_ids = [str(row.get("video_id", "")) for row in eligible]
+    if not all(video_ids) or len(set(video_ids)) != len(video_ids):
+        raise ValueError("Eligible rows must have non-empty unique video_id values")
+    if any(not str(row.get("method", "")).strip() for row in eligible):
+        raise ValueError("Every eligible row must have a method label")
+
+    parents: dict[str, str] = {}
+
+    def find(item: str) -> str:
+        parents.setdefault(item, item)
+        if parents[item] != item:
+            parents[item] = find(parents[item])
+        return parents[item]
+
+    def union(left: str, right: str) -> None:
+        left_root = find(left)
+        right_root = find(right)
+        if left_root != right_root:
+            parents[right_root] = left_root
+
+    tokens_by_video: dict[str, list[str]] = {}
+    token_owner: dict[str, str] = {}
+    for row in eligible:
+        video_id = str(row["video_id"])
+        tokens = _inferred_group_tokens(str(row.get("inferred_group", "")))
+        tokens_by_video[video_id] = tokens
+        if tokens:
+            for token in tokens[1:]:
+                union(tokens[0], token)
+        for token in tokens:
+            find(token)
+            if token in token_owner:
+                union(token, token_owner[token])
+            else:
+                token_owner[token] = token
+
+    prepared_rows = []
+    for row in eligible:
+        video_id = str(row["video_id"])
+        tokens = tokens_by_video[video_id]
+        group_key = find(tokens[0]) if tokens else f"video:{video_id}"
+        prepared_rows.append({**row, "subject_id": group_key})
+
+    split_ratios = dict(ratios or SPLIT_RATIOS)
+    if set(split_ratios) != {"train", "val", "test"}:
+        raise ValueError("Split ratios must define train, val, and test")
+    if any(value <= 0 for value in split_ratios.values()) or abs(
+        sum(split_ratios.values()) - 1.0
+    ) > 1e-9:
+        raise ValueError("Split ratios must be positive and sum to 1")
+    return _group_level_split(
+        prepared_rows,
+        split_ratios,
+        random.Random(seed),
+    )
+
+
+def validate_window_split_consistency(
+    windows: list[dict[str, Any]], splits: dict[str, list[str]]
+) -> None:
+    """Raise if a video appears in multiple splits or a window is misassigned."""
+    video_to_split: dict[str, str] = {}
+    for split_name, video_ids in splits.items():
+        for video_id in video_ids:
+            if video_id in video_to_split:
+                raise ValueError(f"Video {video_id} appears in multiple splits")
+            video_to_split[video_id] = split_name
+    for window in windows:
+        video_id = str(window.get("video_id", ""))
+        split_name = str(window.get("split", ""))
+        if video_id not in video_to_split:
+            raise ValueError(f"Window references unknown video_id: {video_id}")
+        if split_name != video_to_split[video_id]:
+            raise ValueError(
+                f"Window for {video_id} assigned to {split_name}, "
+                f"but its video belongs to {video_to_split[video_id]}"
+            )
