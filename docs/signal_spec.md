@@ -45,9 +45,27 @@
 | Signal type | POS `rppg_*` only | Implemented and config-driven |
 | Region order | Forehead, left cheek, right cheek | Implemented and config-driven |
 | Tensor shape | `(time, 3 regions)` | Implemented |
-| Window length | 10 seconds / 300 samples | Implemented and config-driven |
-| Window stride and trailing partial windows | 5 seconds / 150 samples; discard only the trailing partial window | Implemented and config-driven |
-| Clips shorter than one window | Reflect-pad one window | Implemented and config-driven |
+| Window length | 5 seconds / 150 samples | Implemented and config-driven |
+| Windows per video | 3, evenly spaced from start 0 through `trace_length - window_length` | Implemented and config-driven |
+| Short clips | No padding; every clip must be at least 5 seconds | Implemented and config-driven |
+
+### Phase 5c windowing update
+
+The 494 extraction-successful source videos are re-encoded to 30 FPS, H.264,
+and 480-pixel height before applying the unchanged ROI + POS extractor. The
+shortest of these 494 videos is 5.50 seconds. The
+window length is therefore 5 seconds (150 samples at 30 Hz), with exactly
+three windows per video. Start positions are integer samples evenly spaced
+from 0 to the final valid start (`trace_length - 150`), inclusive. This means
+the windows overlap as needed for short clips, including the 5.50-second and
+5.93-second videos. No clip is padded or dropped because of duration. The
+window count and placement rule are config-driven.
+
+The v2 normalization file is saved separately at
+`data/signals_v2/preprocessing.json` and is fitted from successful v2 training
+signals only. Any v2 extraction failures are removed from the corresponding
+split membership and recorded; the v1 manifest, splits, signals, and
+normalization file are not overwritten.
 
 The configured values are starter choices, not claims of physiological
 validity. See the decision table below for options and rationale.
@@ -59,9 +77,9 @@ validity. See the decision table below for options and rationale.
 | Target sampling rate and resampling | Preserve each FPS (no resampling; mixed temporal scales); interpolate to 30 Hz (simple, no anti-alias filter); polyphase resample to 30 Hz (anti-alias filtering, modest edge effects) | 30 Hz with SciPy polyphase resampling. The archive FPS is used as the source rate; the target and method are config values. |
 | Signal channels | POS rPPG only (compact and physiological focus); RGB traces only (retain color dynamics but larger nuisance variation); both (more information but more parameters and shortcut opportunity) | POS rPPG only, following the original proposal and keeping the first model small. |
 | Region order | Fixed extractor order; alphabetic order; configurable arbitrary order (requires checkpoints to preserve channel semantics) | `forehead`, `left_cheek`, `right_cheek`, matching `ROI_NAMES`; explicitly set in config. |
-| Window length | Short windows (more samples, fewer cardiac cycles); 10 seconds (about 7–30 cycles in the target band and close to median clip duration); longer windows (more cycles, fewer windows and clips usable) | 10 seconds / 300 samples. Config-driven. |
-| Window stride | Non-overlapping 10 seconds (less redundancy); 5 seconds (more training examples but correlated); smaller stride (still more correlation and compute) | 5 seconds / 150 samples. Config-driven. Only complete windows are emitted for clips at least 10 seconds long. |
-| Short clips | Drop clips (selection bias); zero/edge/reflect padding (preserve clips but add synthetic samples); variable-length masked attention (more implementation complexity) | Keep the clip and reflect-pad one window when it is shorter than 10 seconds. The policy is explicit in config. Current train/validation clips shorter than 10 seconds are therefore retained. |
+| Window length and count | Variable sliding windows (variable sample count per video); fixed count (comparable contribution, but windows overlap for short clips) | 5 seconds / 150 samples and exactly 3 windows per video. Config-driven. |
+| Window placement | Fixed stride (may produce variable counts); evenly spaced starts over each clip (fixed count and spans the clip) | Three integer start positions evenly spaced from 0 through `trace_length - window_length`, inclusive. |
+| Short clips | Drop clips (selection bias); padding (synthetic samples); use a shorter valid window (inconsistent input shape) | No padding or duration-based dropping. All 494 successful clips are at least 5.50 seconds; overlapping windows are used where needed. |
 | Train normalization weighting | Pool finite frames (long clips contribute more); average per-video statistics (equal video influence but a different fitted parameterization) | Reuse Phase 4 train-only pooled per-frame mean/std exactly, as required; no statistics are refit in Phase 5. |
 
 These choices are starter baselines, not validated physiological or scientific

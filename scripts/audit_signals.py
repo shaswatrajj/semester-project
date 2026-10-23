@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import argparse
 import csv
-import json
 import random
 import sys
 from collections import Counter
@@ -22,6 +21,7 @@ from localphysformer.data.phase4 import (
     write_quality_csv,
 )
 from localphysformer.data.preprocessing import fit_rppg_normalizer
+from localphysformer.data.window_dataset import load_split_ids
 
 
 def main() -> None:
@@ -36,11 +36,20 @@ def main() -> None:
         default=ROOT / "data" / "preprocessing.json",
     )
     parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument(
+        "--train-val-only",
+        action="store_true",
+        help="Audit only train and validation archives; never inspect test signals.",
+    )
     args = parser.parse_args()
 
     with args.manifest.open("r", encoding="utf-8-sig", newline="") as stream:
         manifest = list(csv.DictReader(stream))
-    split_document = json.loads(args.splits.read_text(encoding="utf-8"))
+    train_ids = load_split_ids(args.splits, "train")
+    val_ids = load_split_ids(args.splits, "val")
+    if args.train_val_only:
+        selected_ids = set(train_ids) | set(val_ids)
+        manifest = [row for row in manifest if row["video_id"] in selected_ids]
     records = audit_signal_archives(manifest, args.signals_dir)
     write_quality_csv(records, args.out)
     summary = quality_summary(records)
@@ -81,7 +90,6 @@ def main() -> None:
             basic_stats,
         )
 
-    train_ids = split_document["splits"]["train"]
     parameters = fit_rppg_normalizer(
         train_ids,
         args.signals_dir,

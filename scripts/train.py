@@ -19,7 +19,10 @@ SRC = ROOT / "src"
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
-from localphysformer.data.splits import validate_window_split_consistency
+from localphysformer.data.splits import (
+    leave_one_method_out_ids,
+    validate_window_split_consistency,
+)
 from localphysformer.data.metadata_balance import matched_metadata_ids
 from localphysformer.data.window_dataset import RPPGWindowDataset, load_split_ids
 from localphysformer.models.training import (
@@ -51,9 +54,8 @@ def _build_dataset(
         target_fps=float(data_config["target_fps"]),
         resampling=data_config["resampling"],
         window_seconds=float(data_config["window_seconds"]),
-        stride_seconds=float(data_config["stride_seconds"]),
-        short_clip_policy=data_config["short_clip_policy"],
-        tail_window_policy=data_config["tail_window_policy"],
+        windows_per_video=int(data_config["windows_per_video"]),
+        window_placement=data_config["window_placement"],
         video_ids=video_ids,
         final_eval=final_eval,
     )
@@ -98,6 +100,14 @@ def main() -> None:
         help="Also report validation metrics on train-defined FPS/height matched strata.",
     )
     parser.add_argument(
+        "--leave-one-method-out",
+        metavar="METHOD",
+        help=(
+            "Exclude this fake method from training and report its validation "
+            "metrics alongside full-validation metrics."
+        ),
+    )
+    parser.add_argument(
         "--final-eval",
         action="store_true",
         help="Explicitly opt in to loading the test split after training completes.",
@@ -108,6 +118,9 @@ def main() -> None:
     config = json.loads(args.config.read_text(encoding="utf-8"))
     seed = int(config.get("seed", 42) if args.seed is None else args.seed)
     config["seed"] = seed
+    config["evaluation"] = {
+        "leave_one_method_out": args.leave_one_method_out,
+    }
     set_seed(seed)
     random.seed(seed)
     if args.device == "auto":
@@ -117,15 +130,49 @@ def main() -> None:
         if device.type == "cuda" and not torch.cuda.is_available():
             raise RuntimeError("CUDA was requested but is unavailable")
 
-    train_dataset = _build_dataset("train", config=config, data_dir=args.data_dir)
-    val_dataset = _build_dataset("val", config=config, data_dir=args.data_dir)
     official_train_ids = load_split_ids(args.data_dir / "splits.json", "train")
     official_val_ids = load_split_ids(args.data_dir / "splits.json", "val")
+    train_ids = official_train_ids
+    lomo_val_ids: list[str] | None = None
+    manifest_rows: list[dict[str, str]] | None = None
+    if args.leave_one_method_out:
+        selected_ids = set(official_train_ids) | set(official_val_ids)
+        with (args.data_dir / "manifest.csv").open(
+            "r", encoding="utf-8-sig", newline=""
+        ) as stream:
+            manifest_rows = [
+                row
+                for row in csv.DictReader(stream)
+                if row["video_id"] in selected_ids
+            ]
+        train_ids, lomo_val_ids = leave_one_method_out_ids(
+            official_train_ids,
+            official_val_ids,
+            manifest_rows,
+            args.leave_one_method_out,
+        )
+    train_dataset = _build_dataset(
+        "train",
+        config=config,
+        data_dir=args.data_dir,
+        video_ids=train_ids if args.leave_one_method_out else None,
+    )
+    val_dataset = _build_dataset("val", config=config, data_dir=args.data_dir)
+    lomo_val_dataset = (
+        _build_dataset(
+            "val",
+            config=config,
+            data_dir=args.data_dir,
+            video_ids=lomo_val_ids,
+        )
+        if lomo_val_ids is not None
+        else None
+    )
     metadata_balanced_ids: set[str] | None = None
     metadata_balance_details = None
     if args.metadata_balanced_eval:
-        selected_ids = set(official_train_ids) | set(official_val_ids)
-        train_id_set = set(official_train_ids)
+        selected_ids = set(train_ids) | set(official_val_ids)
+        train_id_set = set(train_ids)
         val_id_set = set(official_val_ids)
         with (args.data_dir / "manifest.csv").open(
             "r", encoding="utf-8-sig", newline=""
@@ -191,6 +238,7 @@ def main() -> None:
         "git_commit_hash": current_commit_hash(),
         "device": str(device),
         "model_parameters": count_parameters(model),
+        "leave_one_method_out": args.leave_one_method_out,
     }
     (run_dir / "run.json").write_text(
         json.dumps(run_metadata, indent=2) + "\n",
@@ -265,6 +313,26 @@ def main() -> None:
         },
         "test_split_loaded": False,
     }
+    if lomo_val_dataset is not None:
+        lomo_val_loader = _loader(
+            lomo_val_dataset,
+            batch_size,
+            shuffle=False,
+            seed=seed,
+        )
+        report["leave_one_method_out_validation"] = {
+            "held_out_method": args.leave_one_method_out,
+            "metrics": evaluate_model(
+                model,
+                lomo_val_loader,
+                device=device,
+                methods_by_video=lomo_val_dataset.methods_by_video,
+            ),
+            "note": (
+                "Validation-only diagnostic; full-validation metrics above "
+                "remain the primary report."
+            ),
+        }
     if args.final_eval:
         test_dataset = _build_dataset(
             "test",

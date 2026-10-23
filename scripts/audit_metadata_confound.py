@@ -180,7 +180,7 @@ def _signal_level_audit(
     *,
     target_fps: float,
     window_seconds: float,
-    stride_seconds: float,
+    windows_per_video: int,
 ) -> dict[str, Any]:
     quality_by_id = {row["video_id"]: row for row in quality_rows}
     results = {}
@@ -206,18 +206,15 @@ def _signal_level_audit(
                 trace_length * ratio.numerator / ratio.denominator
             )
             window_length = round(target_fps * window_seconds)
-            stride_length = round(target_fps * stride_seconds)
-            padding = max(0, window_length - resampled_length)
-            window_count = (
-                1
-                if resampled_length < window_length
-                else (resampled_length - window_length) // stride_length + 1
-            )
+            if resampled_length < window_length:
+                raise ValueError(
+                    f"{row['video_id']} is shorter than the configured window"
+                )
             label_values.append(int(row["is_fake"]))
             features["trace_length_samples"].append(float(trace_length))
-            features["windows_per_video"].append(float(window_count))
-            features["reflect_padding_samples"].append(float(padding))
-            features["uses_reflect_padding"].append(float(padding > 0))
+            features["windows_per_video"].append(float(windows_per_video))
+            features["reflect_padding_samples"].append(0.0)
+            features["uses_reflect_padding"].append(0.0)
         results[split] = {
             "counts": {
                 "real": label_values.count(0),
@@ -309,7 +306,7 @@ def _source_only_baseline(
 
 def _render_markdown(report: dict[str, Any]) -> str:
     lines = [
-        "# Phase 5b metadata shortcut audit",
+        f"# {report['phase_label']} metadata shortcut audit",
         "",
         "Train and validation only. The test split was not loaded.",
         "",
@@ -454,17 +451,6 @@ def _render_markdown(report: dict[str, Any]) -> str:
             "## Recommendation",
             "",
             report["recommendation"],
-            "",
-            "## Re-encoding estimate (not run)",
-            "",
-            "Assuming 30 FPS H.264 at a maximum 480-pixel frame height with "
-            "aspect ratio preserved, the train+validation duration extrapolates "
-            "to about "
-            f"{report['reencoding_cost_estimate']['estimated_media_hours_for_500']:.1f} "
-            "media-hours for 500 videos. That is about 1.8 wall-hours at 1x "
-            "real-time encoding or 0.36 hours at 5x, plus POS re-extraction; "
-            "actual throughput depends on hardware and codec settings. No video "
-            "was re-encoded and no extraction was run.",
         ]
     )
     return "\n".join(lines) + "\n"
@@ -473,22 +459,29 @@ def _render_markdown(report: dict[str, Any]) -> str:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data-dir", type=Path, default=ROOT / "data")
+    parser.add_argument("--manifest", type=Path, default=None)
+    parser.add_argument("--splits", type=Path, default=None)
+    parser.add_argument("--quality", type=Path, default=None)
     parser.add_argument("--config", type=Path, default=ROOT / "configs" / "phase5.json")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--minimum-val-videos", type=int, default=60)
     parser.add_argument("--minimum-val-per-class", type=int, default=10)
     parser.add_argument("--run-id", default="phase5b-metadata-audit")
+    parser.add_argument("--phase-label", default="Phase 5b")
+    parser.add_argument("--output-dir", type=Path, default=ROOT / "runs")
     args = parser.parse_args()
     set_seed(args.seed)
     random.seed(args.seed)
     config = json.loads(args.config.read_text(encoding="utf-8"))
-    split_path = args.data_dir / "splits.json"
+    split_path = args.splits or args.data_dir / "splits.json"
     train_ids = load_split_ids(split_path, "train")
     val_ids = load_split_ids(split_path, "val")
     train_id_set, val_id_set = set(train_ids), set(val_ids)
     selected_ids = train_id_set | val_id_set
-    manifest = _read_csv_for_ids(args.data_dir / "manifest.csv", selected_ids)
-    quality = _read_csv_for_ids(args.data_dir / "signal_quality.csv", selected_ids)
+    manifest_path = args.manifest or args.data_dir / "manifest.csv"
+    quality_path = args.quality or args.data_dir / "signal_quality.csv"
+    manifest = _read_csv_for_ids(manifest_path, selected_ids)
+    quality = _read_csv_for_ids(quality_path, selected_ids)
     rows_by_id = {row["video_id"]: row for row in manifest}
     train_rows = [rows_by_id[video_id] for video_id in train_ids]
     val_rows = [rows_by_id[video_id] for video_id in val_ids]
@@ -567,24 +560,17 @@ def main() -> None:
         quality,
         target_fps=float(config["data"]["target_fps"]),
         window_seconds=float(config["data"]["window_seconds"]),
-        stride_seconds=float(config["data"]["stride_seconds"]),
+        windows_per_video=int(config["data"]["windows_per_video"]),
     )
-    train_val_duration_hours = sum(
-        float(row["duration_s"]) for row in combined_rows
-    ) / 3600.0
-    estimated_all_duration_hours = train_val_duration_hours / len(combined_rows) * 500
     recommendation = (
-        "The matched validation set is too small for a useful shortcut-removal "
-        "conclusion. Do not interpret matched metrics or tune on them. The only "
-        "retained stratum also keeps source perfectly confounded (CelebDF real "
-        "versus Sora_SYN fake). Before Phase 6, acquire overlap across classes "
-        "and sources in metadata strata or define a source-held-out evaluation "
-        "design. Window count is weakly label-correlated, while reflect-padding "
-        "usage has a modest label association. Potential controls are fixed "
-        "window counts per video and masking or dropping padded samples/clips; "
-        "no behavior change is made without approval."
+        "Source dataset remains perfectly class-confounded in the observed "
+        "train/validation samples. Treat source-only metrics as a dataset "
+        "warning, and use the metadata baselines and feature diagnostics above "
+        "to judge whether the requested input transformation reduced other "
+        "metadata shortcuts. No test-split evaluation was performed."
     )
     report = {
+        "phase_label": args.phase_label,
         "seed": args.seed,
         "config": config,
         "git_commit_hash": current_commit_hash(),
@@ -635,23 +621,10 @@ def main() -> None:
         ),
         "source_only_validation_baseline": source_baseline,
         "signal_level_audit": signal_audit,
-        "reencoding_cost_estimate": {
-            "assumption": "500 videos at train+validation mean duration",
-            "observed_train_val_media_hours": train_val_duration_hours,
-            "estimated_media_hours_for_500": estimated_all_duration_hours,
-            "planning_estimate": (
-                f"About {estimated_all_duration_hours:.1f} hours of media; "
-                "one full-frame encode pass takes media-hours divided by the "
-                "measured encoder real-time factor. A second pass for POS "
-                "re-extraction is additional and cannot be estimated without a "
-                "target machine benchmark."
-            ),
-            "not_run": True,
-        },
         "recommendation": recommendation,
         "note": "No test IDs, metadata, signal archives, or labels were read.",
     }
-    output_dir = ROOT / "runs" / args.run_id
+    output_dir = args.output_dir / args.run_id
     output_dir.mkdir(parents=True, exist_ok=True)
     (output_dir / "audit.json").write_text(
         json.dumps(report, indent=2, allow_nan=False) + "\n",

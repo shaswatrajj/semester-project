@@ -201,22 +201,19 @@ class RPPGWindowDataset(Dataset[tuple[torch.Tensor, str, torch.Tensor]]):
         target_fps: float,
         resampling: str,
         window_seconds: float,
-        stride_seconds: float,
-        short_clip_policy: str,
-        tail_window_policy: str,
+        windows_per_video: int,
+        window_placement: str,
         video_ids: list[str] | None = None,
         final_eval: bool = False,
     ) -> None:
         import csv
 
-        if short_clip_policy != "reflect_pad":
-            raise ValueError(f"Unsupported short-clip policy: {short_clip_policy}")
-        if tail_window_policy != "complete_windows_only":
-            raise ValueError(f"Unsupported tail-window policy: {tail_window_policy}")
+        if window_placement != "evenly_spaced":
+            raise ValueError(f"Unsupported window placement: {window_placement}")
         if not regions or len(regions) != len(set(regions)):
             raise ValueError("regions must be non-empty and unique")
-        if target_fps <= 0 or window_seconds <= 0 or stride_seconds <= 0:
-            raise ValueError("fps and window durations must be positive")
+        if target_fps <= 0 or window_seconds <= 0 or windows_per_video <= 0:
+            raise ValueError("fps, window duration, and window count must be positive")
         self.split_name = split_name
         split_ids = load_split_ids(
             splits_path,
@@ -237,9 +234,9 @@ class RPPGWindowDataset(Dataset[tuple[torch.Tensor, str, torch.Tensor]]):
         if set(preprocessing.get("training_video_ids", [])) != set(train_ids):
             raise ValueError("Preprocessing IDs do not match the current train split")
         self.window_length = round(window_seconds * target_fps)
-        stride_length = round(stride_seconds * target_fps)
-        if self.window_length <= 0 or stride_length <= 0:
-            raise ValueError("Window and stride must each contain at least one sample")
+        self.windows_per_video = windows_per_video
+        if self.window_length <= 0:
+            raise ValueError("Window must contain at least one sample")
 
         with Path(manifest_path).open("r", encoding="utf-8-sig", newline="") as stream:
             requested_ids = set(self.video_ids)
@@ -256,6 +253,8 @@ class RPPGWindowDataset(Dataset[tuple[torch.Tensor, str, torch.Tensor]]):
         self.video_ids_by_window: list[str] = []
         self.labels_by_window: list[int] = []
         self.window_assignments: list[dict[str, str]] = []
+        self.padding_samples_by_video: dict[str, int] = {}
+        self.window_starts_by_video: dict[str, list[int]] = {}
         signal_root = Path(signals_dir)
         labels: dict[str, int] = {}
         methods: dict[str, str] = {}
@@ -277,13 +276,16 @@ class RPPGWindowDataset(Dataset[tuple[torch.Tensor, str, torch.Tensor]]):
                 preprocessing,
             )
             if len(sequence) < self.window_length:
-                pad = self.window_length - len(sequence)
-                sequence = np.pad(sequence, ((0, pad), (0, 0)), mode="reflect")
-                starts = [0]
-            else:
-                starts = list(
-                    range(0, len(sequence) - self.window_length + 1, stride_length)
+                raise ValueError(
+                    f"{video_id} has {len(sequence)} samples, shorter than the "
+                    f"{self.window_length}-sample window; padding is disabled"
                 )
+            max_start = len(sequence) - self.window_length
+            starts = np.rint(
+                np.linspace(0, max_start, num=self.windows_per_video)
+            ).astype(np.int64).tolist()
+            self.padding_samples_by_video[video_id] = 0
+            self.window_starts_by_video[video_id] = starts
             for start in starts:
                 window = sequence[start : start + self.window_length]
                 if len(window) != self.window_length:

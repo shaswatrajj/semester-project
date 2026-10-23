@@ -220,6 +220,8 @@ __marimo__/
 # Project data
 data/raw/
 data/signals/
+data/reencoded/
+data/signals_v2/
 runs/
 *.mp4
 *.avi

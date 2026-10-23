@@ -242,3 +242,51 @@ def validate_window_split_consistency(
                 f"Window for {video_id} assigned to {split_name}, "
                 f"but its video belongs to {video_to_split[video_id]}"
             )
+
+
+def leave_one_method_out_ids(
+    train_ids: list[str],
+    val_ids: list[str],
+    manifest_rows: list[dict[str, Any]],
+    held_out_method: str,
+) -> tuple[list[str], list[str]]:
+    """Exclude one fake method from train; evaluate it with all real val videos."""
+    if not held_out_method.strip():
+        raise ValueError("held_out_method must be non-empty")
+    rows_by_id = {str(row["video_id"]): row for row in manifest_rows}
+    required_ids = set(train_ids) | set(val_ids)
+    missing = required_ids - rows_by_id.keys()
+    if missing:
+        raise ValueError(f"Manifest is missing split IDs: {sorted(missing)[:3]}")
+    if not any(
+        int(rows_by_id[video_id]["is_fake"]) == 1
+        and rows_by_id[video_id]["method"] == held_out_method
+        for video_id in train_ids
+    ):
+        raise ValueError(
+            f"No training videos found for held-out method {held_out_method!r}"
+        )
+    train_selected = [
+        video_id
+        for video_id in train_ids
+        if not (
+            int(rows_by_id[video_id]["is_fake"]) == 1
+            and rows_by_id[video_id]["method"] == held_out_method
+        )
+    ]
+    val_selected = [
+        video_id
+        for video_id in val_ids
+        if int(rows_by_id[video_id]["is_fake"]) == 0
+        or (
+            int(rows_by_id[video_id]["is_fake"]) == 1
+            and rows_by_id[video_id]["method"] == held_out_method
+        )
+    ]
+    if not any(int(rows_by_id[video_id]["is_fake"]) == 1 for video_id in val_selected):
+        raise ValueError(f"No validation videos found for method {held_out_method!r}")
+    if not any(int(rows_by_id[video_id]["is_fake"]) == 0 for video_id in val_selected):
+        raise ValueError("Leave-one-method-out validation requires real videos")
+    if not any(int(rows_by_id[video_id]["is_fake"]) == 1 for video_id in train_selected):
+        raise ValueError("Leave-one-method-out training requires other fake methods")
+    return train_selected, val_selected

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import csv
 import sys
 import tempfile
 import unittest
@@ -18,7 +19,10 @@ if str(SRC) not in sys.path:
 
 from localphysformer import ROI_NAMES
 from localphysformer.data.metadata_balance import matched_metadata_ids
-from localphysformer.data.splits import validate_window_split_consistency
+from localphysformer.data.splits import (
+    leave_one_method_out_ids,
+    validate_window_split_consistency,
+)
 from localphysformer.data.window_dataset import RPPGWindowDataset, load_split_ids
 from localphysformer.models.metrics import (
     aggregate_video_probabilities,
@@ -93,9 +97,8 @@ class TestPhase5Dataset(unittest.TestCase):
             target_fps=10.0,
             resampling="polyphase",
             window_seconds=1.0,
-            stride_seconds=0.5,
-            short_clip_policy="reflect_pad",
-            tail_window_policy="complete_windows_only",
+            windows_per_video=2,
+            window_placement="evenly_spaced",
         )
 
     def test_test_split_guard_fails_before_opening_split_file(self) -> None:
@@ -123,8 +126,132 @@ class TestPhase5Dataset(unittest.TestCase):
                     {"train": ["train-a"], "val": ["val-a"]},
                 )
 
+    def test_three_evenly_spaced_windows_without_padding_for_short_clips(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            signal_dir = root / "signals"
+            signal_dir.mkdir()
+            clips = [
+                ("real-550", 0, "real", 165, "train"),
+                ("fake-train", 1, "MethodA", 240, "train"),
+                ("real-593", 0, "real", 178, "val"),
+                ("fake-val", 1, "MethodB", 240, "val"),
+            ]
+            rows = []
+            for video_id, label, method, length, _split in clips:
+                rows.append(
+                    {
+                        "video_id": video_id,
+                        "is_fake": str(label),
+                        "method": method,
+                        "extraction_ok": "true",
+                    }
+                )
+                np.savez_compressed(
+                    signal_dir / f"{video_id}.npz",
+                    fps=np.array(30.0),
+                    **{
+                        f"rppg_{region}": np.linspace(0, 1, length)
+                        for region in ROI_NAMES
+                    },
+                )
+            manifest = root / "manifest.csv"
+            with manifest.open("w", encoding="utf-8", newline="") as stream:
+                writer = csv.DictWriter(stream, fieldnames=rows[0].keys())
+                writer.writeheader()
+                writer.writerows(rows)
+            train_ids = [item[0] for item in clips if item[4] == "train"]
+            val_ids = [item[0] for item in clips if item[4] == "val"]
+            splits = root / "splits.json"
+            splits.write_text(
+                json.dumps(
+                    {
+                        "splits": {
+                            "train": train_ids,
+                            "val": val_ids,
+                            "test": ["test-unloaded"],
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+            preprocessing = root / "preprocessing.json"
+            preprocessing.write_text(
+                json.dumps(
+                    {
+                        "fitted_on": "train",
+                        "training_video_ids": train_ids,
+                        "regions": {
+                            region: {"mean": 0.0, "std": 1.0}
+                            for region in ROI_NAMES
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            datasets = []
+            for split_name in ("train", "val"):
+                datasets.append(
+                    RPPGWindowDataset(
+                        split_name=split_name,
+                        manifest_path=manifest,
+                        splits_path=splits,
+                        signals_dir=signal_dir,
+                        preprocessing_path=preprocessing,
+                        signal_type="rppg",
+                        regions=list(ROI_NAMES),
+                        target_fps=30.0,
+                        resampling="polyphase",
+                        window_seconds=5.0,
+                        windows_per_video=3,
+                        window_placement="evenly_spaced",
+                    )
+                )
+            for dataset in datasets:
+                self.assertEqual(len(dataset), 3 * len(dataset.video_ids))
+                self.assertEqual(set(dataset.padding_samples_by_video.values()), {0})
+                self.assertTrue(
+                    all(
+                        sum(video_id == window_id for window_id in dataset.video_ids_by_window)
+                        == 3
+                        for video_id in dataset.video_ids
+                    )
+                )
+                self.assertTrue(
+                    all(window.shape == (150, 3) for window in dataset.windows)
+                )
+            self.assertEqual(datasets[0].window_starts_by_video["real-550"], [0, 8, 15])
+            self.assertEqual(datasets[1].window_starts_by_video["real-593"], [0, 14, 28])
+            validate_window_split_consistency(
+                datasets[0].window_assignments + datasets[1].window_assignments,
+                {"train": train_ids, "val": val_ids},
+            )
+
 
 class TestPhase5Model(unittest.TestCase):
+    def test_leave_one_method_out_ids_keep_real_and_hold_out_fake_method(self) -> None:
+        train_ids = ["tr-real", "tr-a", "tr-b"]
+        val_ids = ["val-real", "val-a", "val-b"]
+        manifest = [
+            {"video_id": "tr-real", "is_fake": "0", "method": "real"},
+            {"video_id": "tr-a", "is_fake": "1", "method": "MethodA"},
+            {"video_id": "tr-b", "is_fake": "1", "method": "MethodB"},
+            {"video_id": "val-real", "is_fake": "0", "method": "real"},
+            {"video_id": "val-a", "is_fake": "1", "method": "MethodA"},
+            {"video_id": "val-b", "is_fake": "1", "method": "MethodB"},
+        ]
+        selected_train, selected_val = leave_one_method_out_ids(
+            train_ids,
+            val_ids,
+            manifest,
+            "MethodA",
+        )
+        self.assertEqual(selected_train, ["tr-real", "tr-b"])
+        self.assertEqual(selected_val, ["val-real", "val-a"])
+        self.assertNotIn("tr-a", selected_train)
+        with self.assertRaisesRegex(ValueError, "No training videos"):
+            leave_one_method_out_ids(train_ids, val_ids, manifest, "Unknown")
+
     def test_transformer_output_shape(self) -> None:
         model = LocalPhysFormer(
             sequence_length=30,

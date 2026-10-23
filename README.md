@@ -131,3 +131,24 @@ confounds with:
 ```powershell
 python scripts\audit_metadata_confound.py --seed 42 --run-id phase5b-metadata-audit
 ```
+
+Phase 5c uses uniformly re-encoded inputs and fixed-count windows. The
+re-encode and extraction passes are sequential and resumable; they process
+the same 494 extraction-successful source videos, including test-partition
+inputs, without scoring or tuning on test:
+
+```powershell
+python scripts\reencode_videos.py
+python scripts\extract_signals.py --all --manifest data\reencoded\manifest.csv --raw-dir data\reencoded --signals-dir data\signals_v2\signals --report data\signals_v2\extraction_report.csv
+python scripts\prepare_v2_data.py
+python scripts\audit_signals.py --manifest data\signals_v2\manifest.csv --splits data\signals_v2\splits.json --signals-dir data\signals_v2\signals --out data\signals_v2\signal_quality.csv --preprocessing-out data\signals_v2\preprocessing.json --train-val-only
+```
+
+Use `--leave-one-method-out METHOD` with `scripts\train.py` for an additional
+validation-only holdout diagnostic. The primary full-validation metrics are
+still reported; this option does not grant access to test data. For example,
+to hold out `Sora_SYN` on v2 data:
+
+```powershell
+python scripts\train.py --data-dir data\signals_v2 --leave-one-method-out Sora_SYN --run-id phase5c-lomo-sora
+```

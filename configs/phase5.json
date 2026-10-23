@@ -9,10 +9,9 @@
     "regions": ["forehead", "left_cheek", "right_cheek"],
     "target_fps": 30.0,
     "resampling": "polyphase",
-    "window_seconds": 10.0,
-    "stride_seconds": 5.0,
-    "short_clip_policy": "reflect_pad",
-    "tail_window_policy": "complete_windows_only"
+    "window_seconds": 5.0,
+    "windows_per_video": 3,
+    "window_placement": "evenly_spaced"
   },
   "model": {
     "d_model": 32,

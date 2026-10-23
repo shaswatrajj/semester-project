@@ -18,7 +18,7 @@ from sklearn.impute import SimpleImputer
 from sklearn.inspection import permutation_importance
 from sklearn.linear_model import LogisticRegression
 from sklearn.pipeline import make_pipeline
-from sklearn.preprocessing import StandardScaler
+from sklearn.preprocessing import OneHotEncoder, StandardScaler
 from sklearn.model_selection import StratifiedKFold
 from sklearn.svm import SVC
 
@@ -38,6 +38,7 @@ METADATA_FEATURES = (
     "duration_s",
     "width",
     "height",
+    "aspect_ratio",
     "n_frames",
     "face_ratio_forehead",
     "face_ratio_left_cheek",
@@ -78,6 +79,11 @@ def _make_rows(
         signal_quality = quality_by_id[video_id]
         features = []
         for name in METADATA_FEATURES:
+            if name == "aspect_ratio":
+                width = float(base["width"])
+                height = float(base["height"])
+                features.append(width / height if height > 0 else np.nan)
+                continue
             value = signal_quality.get(name, "") if name in signal_quality else base.get(name, "")
             features.append(float(value) if value not in {"", "nan", "NaN"} else np.nan)
         feature_rows.append(features)
@@ -185,6 +191,10 @@ def _score(
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data-dir", type=Path, default=ROOT / "data")
+    parser.add_argument("--manifest", type=Path, default=None)
+    parser.add_argument("--splits", type=Path, default=None)
+    parser.add_argument("--signals-dir", type=Path, default=None)
+    parser.add_argument("--signal-quality", type=Path, default=None)
     parser.add_argument("--config", type=Path, default=ROOT / "configs" / "phase5.json")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--run-id", default="phase5-baselines")
@@ -195,24 +205,28 @@ def main() -> None:
     baseline_config = config["baseline"]
     set_seed(args.seed)
     random.seed(args.seed)
-    train_ids = load_split_ids(args.data_dir / "splits.json", "train")
-    val_ids = load_split_ids(args.data_dir / "splits.json", "val")
+    manifest_path = args.manifest or args.data_dir / "manifest.csv"
+    splits_path = args.splits or args.data_dir / "splits.json"
+    signals_dir = args.signals_dir or args.data_dir / "signals"
+    quality_path = args.signal_quality or args.data_dir / "signal_quality.csv"
+    train_ids = load_split_ids(splits_path, "train")
+    val_ids = load_split_ids(splits_path, "val")
     selected_ids = set(train_ids) | set(val_ids)
-    manifest = _read_csv_for_ids(args.data_dir / "manifest.csv", selected_ids)
-    quality = _read_csv_for_ids(args.data_dir / "signal_quality.csv", selected_ids)
+    manifest = _read_csv_for_ids(manifest_path, selected_ids)
+    quality = _read_csv_for_ids(quality_path, selected_ids)
     train_meta_x, train_y, _, metadata_names = _make_rows(train_ids, manifest, quality)
     val_meta_x, val_y, _, _ = _make_rows(val_ids, manifest, quality)
     train_class_x, train_class_y, _, classical_names = _classical_rows(
         train_ids,
         manifest,
-        args.data_dir / "signals",
+        signals_dir,
         frequency_band=tuple(baseline_config["heart_rate_band_hz"]),
         welch_window_seconds=float(baseline_config["welch_window_seconds"]),
     )
     val_class_x, val_class_y, _, _ = _classical_rows(
         val_ids,
         manifest,
-        args.data_dir / "signals",
+        signals_dir,
         frequency_band=tuple(baseline_config["heart_rate_band_hz"]),
         welch_window_seconds=float(baseline_config["welch_window_seconds"]),
     )
@@ -268,6 +282,22 @@ def main() -> None:
             ),
         ),
     }
+    source_model = make_pipeline(
+        OneHotEncoder(handle_unknown="ignore"),
+        LogisticRegression(
+            class_weight="balanced",
+            max_iter=2000,
+            random_state=args.seed,
+        ),
+    )
+    train_source_rows = {row["video_id"]: row for row in manifest}
+    source_model.fit(
+        [[train_source_rows[video_id]["source_dataset"]] for video_id in train_ids],
+        train_y,
+    )
+    source_probabilities = source_model.predict_proba(
+        [[train_source_rows[video_id]["source_dataset"]] for video_id in val_ids]
+    )[:, 1]
     data_by_model = {
         "metadata_logistic_regression": (
             train_meta_x, train_y, val_meta_x, val_y, metadata_names
@@ -339,6 +369,10 @@ def main() -> None:
             "feature_drivers_by_model": feature_drivers,
         },
         "validation_results": results,
+        "source_only_validation": binary_metrics(
+            val_y.tolist(),
+            source_probabilities.tolist(),
+        ),
         "classical_feature_names": classical_names,
         "note": "Validation-only baseline results; test split was not loaded.",
     }

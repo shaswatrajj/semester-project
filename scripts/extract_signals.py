@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import csv
 import sys
+import time
 from collections import Counter
 from pathlib import Path
 
@@ -50,6 +51,7 @@ def main() -> None:
     report_path = args.report or (
         ROOT / "data" / ("extraction_report.csv" if args.all else "pilot_report.csv")
     )
+    started = time.monotonic()
     if args.all:
         report = run_batch(
             manifest_rows,
@@ -75,6 +77,7 @@ def main() -> None:
         f"{run_label} complete: "
         + ", ".join(f"{status}={counts.get(status, 0)}" for status in ("success", "reused", "failed"))
     )
+    print(f"Elapsed seconds: {time.monotonic() - started:.1f}")
     print("Numerical arrays are saved as .npz files; no plots are generated.")
     print(f"Report saved: {report_path}")
     if counts["failed"]:
