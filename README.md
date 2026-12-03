@@ -1,8 +1,8 @@
 # LocalPhysFormer
 
-Research project for rPPG-based deepfake video detection. The current implemented
-pipeline extracts three facial-region RGB traces and POS rPPG signals; a
-classifier and training workflow are not implemented yet.
+Research project for rPPG-based deepfake video detection. The pipeline extracts
+three facial-region RGB traces and POS rPPG signals, and includes metadata and
+classical baselines plus a temporal Transformer training workflow.
 
 ## Dataset inspection (Phase 1)
 

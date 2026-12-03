@@ -1,0 +1,13 @@
+method_or_class,count,scope,source
+AkoolAI_FS,14,full manifest,data/stats.json
+Deepfaker_FS,18,full manifest,data/stats.json
+Faceswapper_FS,18,full manifest,data/stats.json
+Kaggle_FS,16,full manifest,data/stats.json
+KlingAI_SYN,20,full manifest,data/stats.json
+Luma_SYN,21,full manifest,data/stats.json
+Pika_SYN,20,full manifest,data/stats.json
+PixVerse_SYN,20,full manifest,data/stats.json
+RefaceAI_FS,17,full manifest,data/stats.json
+Runway_SYN,20,full manifest,data/stats.json
+Sora_SYN,26,full manifest,data/stats.json
+real,290,full manifest,data/stats.json
